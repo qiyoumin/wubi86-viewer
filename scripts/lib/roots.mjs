@@ -4,7 +4,54 @@ import { approxSegments } from './approx.mjs'
 
 const isSplit = (idx) => idx.some((x, i) => i > 0 && x !== idx[i - 1] + 1)
 
-export function buildRootModel(wubi, chars) {
+// Maps data-chars stroke indices to hanzi-writer stroke indices when the two list the same stroke types in a
+// different writing order (虐: data-chars 一㇗一, hanzi-writer 一一㇗; 衙: hanzi-writer writes 亍 before 吾).
+// The data-chars sequence is cut into contiguous chunks that keep their inner order (whole components move);
+// the mapping with the fewest moved chunks wins, ties go to the smallest total displacement (幃: swap two strokes
+// rather than move 巾). Returns null when the sequences are equal, not a permutation of each other, or the search
+// is too large.
+export function strokeOrderMap(dcSeq, hwSeq, budget = 200000) {
+  const n = dcSeq.length
+  if (dcSeq === hwSeq || n !== hwSeq.length || [...dcSeq].sort().join('') !== [...hwSeq].sort().join('')) return null
+  const used = Array(n).fill(false)
+  const map = Array(n)
+  let best = null
+  let steps = 0
+  const worse = (m, d) => best && (m > best.m || (m === best.m && d >= best.d))
+  function rec(j, m, d) {
+    if (++steps > budget || worse(m, d)) return
+    if (j === n) {
+      best = { m, d, map: map.slice() }
+      return
+    }
+    for (let p = 0; p < n; p++) {
+      if (used[p] || dcSeq[p] !== hwSeq[j]) continue
+      let L = 0
+      while (p + L < n && j + L < n && !used[p + L] && dcSeq[p + L] === hwSeq[j + L]) L++
+      // longest chunk first finds a good bound quickly
+      for (let l = L; l >= 1; l--) {
+        for (let t = 0; t < l; t++) {
+          used[p + t] = true
+          map[p + t] = j + t
+        }
+        rec(j + l, m + (p === j ? 0 : 1), d + Math.abs(p - j) * l)
+        for (let t = 0; t < l; t++) used[p + t] = false
+      }
+    }
+  }
+  rec(0, 0, 0)
+  return steps > budget ? null : best?.map ?? null
+}
+
+const invert = (map) => {
+  const inv = []
+  map.forEach((h, d) => (inv[h] = d))
+  return inv
+}
+const remap = (seg, map) => seg.map((idx) => idx.map((i) => map[i]).sort((a, b) => a - b))
+
+// hand-made segments use hanzi-writer stroke indices; orderOf(ch) gives the data-chars -> hanzi-writer index map
+export function buildRootModel(wubi, chars, orderOf = () => null) {
   const idUnits = new Set()
   for (const w of wubi.values()) if (w.flag) idUnits.add(w.units[w.units.length - 1])
 
@@ -30,8 +77,10 @@ export function buildRootModel(wubi, chars) {
     const ru = rootUnitsOf(w, idUnits)
     if (w.segments.length !== ru.length) continue
     if (w.segments.some((s) => !s.length || s.some((x) => x == null || x >= c.strokeSeq.length))) continue
+    const order = orderOf(w.char)
+    const segs = order ? remap(w.segments, invert(order)) : w.segments
     // interleaved roots (兆) are split by necessity; keep them out of the split-rate prior
-    w.segments.forEach((idx, i) => add(ru[i], idx.map((k) => c.strokeSeq[k]).join(''), w.interleaved ? undefined : isSplit(idx)))
+    segs.forEach((idx, i) => add(ru[i], idx.map((k) => c.strokeSeq[k]).join(''), w.interleaved ? undefined : isSplit(idx)))
   }
   const seqs = new Map()
   for (const [u, m] of learned) {
@@ -94,14 +143,33 @@ export function learnVariants(model, items, minCount = 3) {
 
 // returns { seg, quality: 'source' | 'exact' | 'approx' } or null
 // inferredSeq: stroke types inferred from the stroke vectors, used when data-chars' count disagrees with them
-export function segmentChar(w, c, model, nStrokes, inferredSeq) {
+// order: { map, seq } when data-chars and hanzi-writer list the strokes in different orders: map is the data-chars ->
+// hanzi-writer index map (strokeOrderMap), seq the stroke types in hanzi-writer order. Hand-made segments are kept
+// when every root has the right stroke types (strokes inside a root may be reordered too, e.g. 羽 in 翰); otherwise
+// segmentation runs in data-chars order and the result is mapped back to hanzi-writer indices.
+export function segmentChar(w, c, model, nStrokes, inferredSeq, order) {
+  if (order) {
+    const s = w.segments
+    const ru = rootUnitsOf(w, model.idUnits)
+    const sorted = (str) => [...str].sort().join('')
+    if (
+      s?.length === ru.length &&
+      s.every((idx, r) => {
+        const q = model.seqs.get(ru[r])
+        return idx.length && idx.every((i) => i < nStrokes) && (!q || q.some((x) => sorted(x) === sorted(idx.map((i) => order.seq[i]).join(''))))
+      })
+    )
+      return { seg: s, quality: 'source' }
+    const r = segmentChar({ ...w, segments: s && remap(s, invert(order.map)) }, c, model, nStrokes)
+    return r && { ...r, seg: remap(r.seg, order.map) }
+  }
   if (!c) return null
   const matches = c.strokeSeq.length === nStrokes
   if (!matches && inferredSeq?.length !== nStrokes) return null
   const ss = matches ? c.strokeSeq : inferredSeq
   const ru = rootUnitsOf(w, model.idUnits)
   const seqs = ru.map((u) => model.seqs.get(u) ?? [])
-  // hand-made segment indices refer to data-chars' stroke order
+  // hand-made segment indices refer to hanzi-writer's stroke order, which equals data-chars' here
   const s = matches ? w.segments : null
   const structSource =
     s && s.length === ru.length && s.every((x) => x.length && x.every((i) => Number.isInteger(i) && i < nStrokes))

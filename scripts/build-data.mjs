@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import opentype from 'opentype.js'
 import { loadWubi, loadChars, loadHanziWriter, loadMs, SRC } from './lib/load.mjs'
-import { buildRootModel, learnVariants, rootUnitsOf, segmentChar } from './lib/roots.mjs'
+import { buildRootModel, learnVariants, rootUnitsOf, segmentChar, strokeOrderMap } from './lib/roots.mjs'
 import { buildStrokeClassifier } from './lib/strokes.mjs'
 
 const OUT = 'public/data'
@@ -16,15 +16,26 @@ const isHan = (s) => /^\p{Script=Han}$/u.test(s) || s === '〇'
 
 const wubi = loadWubi()
 const chars = loadChars()
-const model = buildRootModel(wubi, chars)
-console.log('roots learned', model.seqs.size)
 const classifyStroke = buildStrokeClassifier(chars, loadHanziWriter)
 // stroke types inferred from the vectors when data-chars disagrees with hanzi-writer's stroke count
 const inferredSeqs = new Map()
+// same strokes in a different writing order (虐: data-chars 一㇗一, hanzi-writer 一一㇗). Hand-made segments and
+// highlighting use hanzi-writer indices, so keep the data-chars -> hanzi-writer index map and the reordered types
+const strokeOrders = new Map()
 for (const [ch, c] of chars) {
   const hw = loadHanziWriter(ch)
-  if (hw && c.strokeSeq.length !== hw.strokes.length) inferredSeqs.set(ch, hw.medians.map(classifyStroke).join(''))
+  if (!hw) continue
+  if (c.strokeSeq.length !== hw.strokes.length) {
+    inferredSeqs.set(ch, hw.medians.map(classifyStroke).join(''))
+    continue
+  }
+  const inf = hw.medians.map(classifyStroke).join('')
+  const order = strokeOrderMap(c.strokeSeq, inf)
+  if (order) strokeOrders.set(ch, { map: order, seq: inf })
 }
+console.log('reordered stroke sequences', strokeOrders.size)
+const model = buildRootModel(wubi, chars, (ch) => strokeOrders.get(ch)?.map)
+console.log('roots learned', model.seqs.size)
 const variantItems = []
 for (const w of wubi.values()) {
   const c = chars.get(w.char)
@@ -129,7 +140,7 @@ for (const ch of allChars) {
     rec.py = c.pinyin
     rec.ids = c.ids
     rec.rad = c.radical
-    rec.ss = c.strokeSeq
+    rec.ss = strokeOrders.get(ch)?.seq ?? c.strokeSeq
   }
   if (w) {
     stats.decomposed++
@@ -146,7 +157,7 @@ for (const ch of allChars) {
     rec.s = hw.strokes
     if (w && rec.t === 0) {
       const inferred = inferredSeqs.get(ch)
-      const r = segmentChar(w, c, model, hw.strokes.length, inferred)
+      const r = segmentChar(w, c, model, hw.strokes.length, inferred, strokeOrders.get(ch))
       if (r) {
         rec.seg = r.seg
         rec.q = r.quality
