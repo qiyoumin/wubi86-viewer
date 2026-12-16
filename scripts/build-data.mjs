@@ -3,7 +3,7 @@
 import { mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import opentype from 'opentype.js'
-import { loadWubi, loadChars, loadHanziWriter, loadMs, SRC } from './lib/load.mjs'
+import { loadWubi, loadChars, loadHanziWriter, loadMs, loadSegOverrides, SRC } from './lib/load.mjs'
 import { buildRootModel, learnVariants, rootUnitsOf, segmentChar, strokeOrderMap } from './lib/roots.mjs'
 import { buildStrokeClassifier } from './lib/strokes.mjs'
 
@@ -16,6 +16,7 @@ const isHan = (s) => /^\p{Script=Han}$/u.test(s) || s === '〇'
 
 const wubi = loadWubi()
 const chars = loadChars()
+const segOverrides = loadSegOverrides()
 const classifyStroke = buildStrokeClassifier(chars, loadHanziWriter)
 // stroke types inferred from the vectors when data-chars disagrees with hanzi-writer's stroke count
 const inferredSeqs = new Map()
@@ -128,7 +129,7 @@ write('roots.json', roots)
 
 // ---- char details (by codepoint >> 4)
 const cShards = new Map()
-const stats = { chars: 0, decomposed: 0, strokes: 0, seg: { source: 0, exact: 0, approx: 0, inferred: 0 } }
+const stats = { chars: 0, decomposed: 0, strokes: 0, seg: { source: 0, reviewed: 0, exact: 0, approx: 0, inferred: 0 } }
 const allChars = new Set([...charCodes.keys()].filter(isHan))
 for (const ch of wubi.keys()) if (charCodes.has(ch)) allChars.add(ch)
 for (const ch of allChars) {
@@ -157,7 +158,13 @@ for (const ch of allChars) {
     rec.s = hw.strokes
     if (w && rec.t === 0) {
       const inferred = inferredSeqs.get(ch)
-      const r = segmentChar(w, c, model, hw.strokes.length, inferred, strokeOrders.get(ch))
+      const ov = segOverrides.get(ch)
+      const ru = rootUnitsOf(w, model.idUnits)
+      // reviewed segmentations win over automatic ones as long as they still fit the roots and strokes
+      const r =
+        ov && ov.length === ru.length && ov.every((idx) => idx.length && idx.every((i) => i < hw.strokes.length))
+          ? { seg: ov, quality: 'reviewed' }
+          : segmentChar(w, c, model, hw.strokes.length, inferred, strokeOrders.get(ch))
       if (r) {
         rec.seg = r.seg
         rec.q = r.quality

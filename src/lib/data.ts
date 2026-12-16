@@ -21,7 +21,7 @@ export interface CharRecord {
   s?: string[]
   /** stroke indices per root */
   seg?: number[][]
-  q?: 'source' | 'exact' | 'approx'
+  q?: 'source' | 'reviewed' | 'exact' | 'approx'
 }
 
 /** [code, 1-based candidate rank, number of candidates under the code] */

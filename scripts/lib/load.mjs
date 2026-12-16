@@ -60,3 +60,16 @@ export function loadMs() {
     return { code, word, weight: Number(w), idx: i }
   })
 }
+
+// Reviewed root segmentations (hanzi-writer stroke indices) that replace automatic ones: char \t segments \t note,
+// segments in the data-wubi-v86.tsv format ("0,5/1/2-4/6,7"). Produced by scripts/mmah-fix.
+export function loadSegOverrides() {
+  const p = join(SRC, 'seg-overrides.tsv')
+  const map = new Map()
+  if (!existsSync(p)) return map
+  for (const l of readFileSync(p, 'utf8').split('\n').slice(1)) {
+    const f = l.replace(/\r$/, '').split('\t')
+    if (f[0] && f[1]) map.set(f[0], parseSegments(f[1]))
+  }
+  return map
+}

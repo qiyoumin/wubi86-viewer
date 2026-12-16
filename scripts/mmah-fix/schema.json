@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "segments", "data_issue", "note"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["current_ok", "fixed", "unsure"] },
+    "segments": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } } },
+    "data_issue": { "type": "string", "enum": ["none", "stroke_types", "hanzi_writer_strokes", "wubi_roots"] },
+    "note": { "type": "string" }
+  }
+}
